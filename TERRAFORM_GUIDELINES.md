@@ -912,28 +912,41 @@ resource "aws_security_group" "example" {
 
 This applies to any security group resource in an MCP-managed account. Without it, every `plan` will show a tag diff that neither the module nor the caller controls.
 
-### P35: `module_ref` in cds-infra-deploy must be a release tag for prod
+### P35: `module_ref` in cds-infra-deploy must follow the venue's promotion track
 
-In `cds-infra-deploy`, the `module_ref` local for prod venues must pin to a semver release tag (e.g. `"v1.0.1"`), never a branch name. Test venues track `"main"`. Dev venues use the active feature branch during development, then `"main"` once merged.
+In `cds-infra-deploy`, the `module_ref` local for each venue must point at a ref appropriate to that venue's place in the promotion path:
+
+| Venue | Allowed `module_ref` | Rationale |
+|-------|----------------------|-----------|
+| dev | the active feature branch during development; `"main"` once merged | Fast iteration on in-flight changes |
+| test | a release candidate tag (e.g. `"v1.1.0-rc1"`), or `"main"` once the release candidate has been merged | Exercises the next release before it reaches prod |
+| prod | `"main"` or a semver release tag (e.g. `"v1.0.1"`) | Only released, promoted code reaches prod; never a feature or topic branch |
+
+Prod must never point at a feature/topic branch or a release candidate. Prefer a release tag over `"main"` for components that create IAM or WAF resources: a tag is immutable, so what was reviewed is exactly what gets applied, whereas `"main"` moves with every merge.
 
 ```hcl
 # venues/prod/<component>/<component>.hcl
 
-# Required — pinned release tag
+# Required - pinned release tag (preferred)
 module_ref = "v1.0.1"
 
-# Wrong — branch name in prod; breaks reproducibility and pins nothing
-module_ref = "retrofit/o11y-rename"  # ✗
-```
-
-When no release tag exists yet for a component, use `"main"` with a comment:
-
-```hcl
-# TODO: pin to a release tag (e.g. "v1.0.0") before deploying to prod
+# Also allowed - the promoted default branch
 module_ref = "main"
-```
 
-Test venues always track `"main"` — they intentionally exercise the current stable state.
+# Wrong - feature branch in prod; breaks reproducibility and pins nothing
+module_ref = "retrofit/o11y-rename"  # x
+
+# venues/test/<component>/<component>.hcl
+
+# Required - release candidate
+module_ref = "v1.1.0-rc1"
+
+# Also allowed - after the release candidate has been merged
+module_ref = "main"
+
+# Wrong - a feature or topic branch in test
+module_ref = "initial"  # x
+```
 
 ---
 
