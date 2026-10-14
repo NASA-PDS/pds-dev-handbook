@@ -78,6 +78,7 @@ Check IDs use three prefixes reflecting the origin of each requirement:
 | P23 | For every `backend-<venue>.hcl`, commit a matching `tfvars/<venue>.tfvars.example` to the public repo showing required variable names with placeholder values | Engineers cloning the repo know exactly which variables to supply; real values with secrets stay in the private `<repo>-deploy` repo or local gitignored `.tfvars` files |
 | P24 | all resources name must be prefixed with `pds-` | this is to have a clear delineation between resources created for the PDS system and other System Administration resources. |
 | P25 | All IAM role names must use the pattern `pds-<application>-<role-purpose>` | Enables the deployment instance to scope `iam:GetRole`, `iam:PassRole`, and related actions to a predictable prefix (e.g. `arn:aws:iam::*:role/pds-nucleus-*`) rather than granting `Resource: "*"` — see [IAM role naming](#iam-role-naming-p25) |
+| P36 | Resource names, module names, and Terraform identifiers must not include NASA platform-specific names such as `mcp` or `scip` | Platform names in identifiers couple code to a specific hosting environment and become misleading if resources migrate; name things by what they do, not where they run — see [Platform-neutral naming](#platform-neutral-naming-p36) |
 
 ---
 
@@ -623,6 +624,35 @@ resource "aws_iam_role" "ecs_task" {
 #   name = "pds-execution-role"
 # }
 ```
+
+### Platform-neutral naming (P36)
+
+Resource names, module names, and Terraform identifiers (local names, variable names, output names) must not embed NASA platform-specific infrastructure names such as `mcp` or `scip`. These names tie code to a specific hosting environment and become inaccurate or confusing if resources are ever migrated or the platform changes.
+
+Name things by **what they do**, not **where they run**.
+
+```hcl
+# Required — names describe purpose
+resource "aws_iam_instance_profile" "ssm_cloudwatch" {
+  name = "pds-nucleus-ssm-cloudwatch-profile"
+}
+
+module "ec2_worker" {
+  source = "git@github.com:NASA-PDS/pds-tf-modules.git//terraform/modules/ec2?ref=v1.2.0"
+  ...
+}
+
+# Wrong — 'mcp' embeds a platform name in the identifier
+resource "aws_iam_instance_profile" "mcp_profile" {    # ✗ identifier
+  name = "pds-nucleus-mcp-ssm-cloudwatch-profile"      # ✗ resource name
+}
+
+module "mcp_ec2_worker" {   # ✗
+  ...
+}
+```
+
+This does not prohibit *describing* the platform in comments or documentation (e.g. "this profile satisfies the MCP SSM requirement") — only embedding it in names that appear in state, ARNs, or SSM paths.
 
 ### CI auth (A17)
 
