@@ -79,6 +79,9 @@ Check IDs use three prefixes reflecting the origin of each requirement:
 | P24 | all resources name must be prefixed with `pds-` | this is to have a clear delineation between resources created for the PDS system and other System Administration resources. |
 | P25 | All IAM role names must use the pattern `pds-<application>-<role-purpose>` | Enables the deployment instance to scope `iam:GetRole`, `iam:PassRole`, and related actions to a predictable prefix (e.g. `arn:aws:iam::*:role/pds-nucleus-*`) rather than granting `Resource: "*"` — see [IAM role naming](#iam-role-naming-p25) |
 | P36 | Resource names, module names, and Terraform identifiers must not include NASA platform-specific names such as `mcp` or `scip` | Platform names in identifiers couple code to a specific hosting environment and become misleading if resources migrate; name things by what they do, not where they run — see [Platform-neutral naming](#platform-neutral-naming-p36) |
+| P37 | No resource is publicly reachable by default: no public IPs, no public service endpoints, no `0.0.0.0/0` ingress. The bastion host is the only sanctioned entry point; any other exception is documented at the call site | A reachable-but-authenticated endpoint is still discoverable and attackable from the internet; private-by-default removes the exposure entirely — see [Private access and DNS](#private-access-and-dns-p37-p38-p39) |
+| P38 | DNS records for internal hosts (EC2 instances behind the bastion, OpenSearch, other VPC-only services) live only in a Route 53 **private** hosted zone, never in a public zone | A public-zone record resolves from anywhere (`nslookup`, `dig`) and discloses the private IP and the existence of the host; a private zone only answers queries from associated VPCs — see [Private access and DNS](#private-access-and-dns-p37-p38-p39) |
+| P39 | OpenSearch domains are VPC-attached (`vpc_options`), with no public endpoint; clients reach them through a custom endpoint whose name lives in the private hosted zone | A domain without `vpc_options` gets an internet-facing endpoint, and AWS cannot convert it to a VPC domain later; fine-grained access control alone still leaves it findable online. A VPC domain's AWS-generated hostname also resolves publicly (to private IPs), so clients use the private-zone name — see [Private access and DNS](#private-access-and-dns-p37-p38-p39) |
 
 ---
 
@@ -654,6 +657,137 @@ module "mcp_ec2_worker" {   # ✗
 
 This does not prohibit *describing* the platform in comments or documentation (e.g. "this profile satisfies the MCP SSM requirement") — only embedding it in names that appear in state, ARNs, or SSM paths.
 
+### Private access and DNS (P37, P38, P39)
+
+Protecting a resource with authentication or security groups is not the same as keeping it off the internet. Anything with a public IP, a public service endpoint, or a record in a public DNS zone can be found and probed by anyone. PDS resources are private by default; the only way in from outside the VPC is the bastion host.
+
+#### Why a public hosted zone is the wrong place for internal hosts (P38)
+
+A record in a public Route 53 hosted zone is answered to the whole internet. If `registry-worker.<zone-name>` is an `A` record pointing at a private address, anyone can run `nslookup` or `dig` against it and learn that the host exists and what its private IP is. The host is not reachable, but it is no longer hidden, and the private addressing plan is disclosed.
+
+A **private** hosted zone is associated with one or more VPCs and answers only queries that originate inside them. From the internet the same name returns `NXDOMAIN`.
+
+| Resource | Zone | Why |
+|---|---|---|
+| Bastion host (public entry point) | Public, only if it needs a stable public name (use the bastion module's `bastion_public_ip`, ideally an Elastic IP) | It is the one host that is meant to be found; its SSH ingress is limited to `allowed_ssh_cidrs` |
+| EC2 instances behind the bastion | **Private** | Reached over the bastion or SSM; no reason to resolve from outside |
+| OpenSearch domain | **Private** | See P39 |
+| Any other VPC-only service (RDS, internal ALB, ...) | **Private** | Same reasoning |
+
+The VPC that is associated with the private zone must have DNS support and DNS hostnames enabled, or the zone will not resolve.
+
+```hcl
+# Private hosted zone - associated with the VPC at creation
+resource "aws_route53_zone" "internal" {
+  name    = var.internal_zone_name
+  comment = "Private zone for internal PDS hostnames"
+
+  vpc {
+    vpc_id = var.vpc_id
+  }
+}
+
+# EC2 instance behind the bastion - record lives in the private zone
+resource "aws_route53_record" "registry_worker" {
+  zone_id = aws_route53_zone.internal.zone_id
+  name    = "registry-worker.${aws_route53_zone.internal.name}"
+  type    = "A"
+  ttl     = 300
+  records = [module.registry_worker.private_ips["registry-worker"]] # EC2 module (P21) output, keyed by instance_name
+}
+```
+
+If other VPCs must resolve the same names, associate them with `aws_route53_zone_association` and add `lifecycle { ignore_changes = [vpc] }` to the `aws_route53_zone` so the two resources do not fight over the VPC list.
+
+**When the zone is owned by another module, always look it up with `private_zone = true`.** The `aws_route53_zone` data source defaults to `private_zone = false`, so a lookup by name alone returns the *public* zone. The record is then created there and the private IP is published to the internet - and nothing in `terraform plan` looks wrong.
+
+```hcl
+# Required - explicitly select the private zone
+data "aws_route53_zone" "internal" {
+  name         = var.internal_zone_name
+  private_zone = true
+}
+
+# Wrong - no private_zone argument: resolves the public zone, and the A record
+# below then exposes the instance's private IP to anyone who queries it
+# data "aws_route53_zone" "main" {
+#   name = var.hosted_zone_name
+# }
+# resource "aws_route53_record" "worker" {
+#   zone_id = data.aws_route53_zone.main.zone_id
+#   records = [module.worker.private_ips["worker"]]   # private IP in a public zone
+#   ...
+# }
+```
+
+A record whose `records` value is a private IP (`module.*.private_ips[...]`, `aws_instance.*.private_ip`) must never target a zone whose privacy is not asserted in the same module.
+
+#### OpenSearch (P39)
+
+An OpenSearch domain created without `vpc_options` gets a public endpoint (`search-<domain>-<id>.<region>.es.amazonaws.com`). Access policies and fine-grained access control restrict who can *use* it, but the endpoint still answers on the internet, so it is findable and exposed to probing. Putting a Route 53 record in front of it does not change that.
+
+A domain is public or VPC-attached for its whole life: AWS does not allow switching in either direction after creation. A domain that was created public must be **replaced** (create a new VPC domain, migrate the data with snapshots, retire the old one).
+
+A VPC domain's endpoint (`vpc-<domain>-<id>.<region>.es.amazonaws.com`) is not reachable from outside the VPC, but AWS publishes that hostname in public DNS and it resolves to the domain's private IP addresses. Anyone can look it up. Two consequences:
+
+- Give clients a **custom endpoint** in the private hosted zone and use only that name, so the AWS-generated hostname never appears in client configuration, SSM parameters read by other repos, or documentation.
+- A CNAME in the private zone pointing at the AWS-generated hostname is not enough on its own: the domain's certificate covers the AWS hostname, so TLS hostname verification fails for the private-zone name. The domain needs a custom endpoint backed by a certificate that covers that name (ACM, or ACM Private CA). The certificate's DNS-validation record is the one item that may need a publicly resolvable zone; the endpoint's own record stays private.
+
+```hcl
+resource "aws_opensearch_domain" "this" {
+  domain_name = "pds-${var.venue}-${var.component_name}"
+
+  domain_endpoint_options {
+    enforce_https                   = true
+    tls_security_policy             = "Policy-Min-TLS-1-2-2019-07"
+    custom_endpoint_enabled         = true
+    custom_endpoint                 = "opensearch.${aws_route53_zone.internal.name}"
+    custom_endpoint_certificate_arn = var.opensearch_certificate_arn
+  }
+
+  vpc_options {
+    subnet_ids         = var.private_subnet_ids
+    security_group_ids = [aws_security_group.opensearch.id]
+  }
+}
+
+# Private zone record -> AWS-generated VPC endpoint (never a public zone)
+resource "aws_route53_record" "opensearch" {
+  zone_id = aws_route53_zone.internal.zone_id
+  name    = "opensearch.${aws_route53_zone.internal.name}"
+  type    = "CNAME"
+  ttl     = 300
+  records = [aws_opensearch_domain.this.endpoint]
+}
+
+# Wrong - no vpc_options: the domain gets a public endpoint
+# resource "aws_opensearch_domain" "this" { ... }
+```
+
+Modules that wrap `aws_opensearch_domain` must not offer a public mode. Make `vpc_enabled` (or equivalent) a required input and reject `false` with a `validation` block, so a public domain cannot be created by flipping a variable.
+
+The domain's security group admits traffic only from the security groups of its clients - never `0.0.0.0/0`.
+
+#### Verifying that nothing leaks
+
+Run the lookup from a machine **outside** the VPC (a laptop off the VPN, or a public resolver). Every internal name must fail to resolve:
+
+```bash
+INTERNAL_HOSTNAME="<internal-hostname>"
+nslookup "${INTERNAL_HOSTNAME}" 8.8.8.8
+```
+
+Expected result: `NXDOMAIN` (or no answer). A returned IP address means the record is in a public zone and must be moved.
+
+Before adding internal records to an existing hosted zone, confirm the zone is private:
+
+```bash
+ZONE_ID="<hosted-zone-id>"
+aws route53 get-hosted-zone --id "${ZONE_ID}" --query 'HostedZone.Config.PrivateZone'
+```
+
+This must print `true` for any zone that holds internal hostnames.
+
 ### CI auth (A17)
 
 ```yaml
@@ -716,7 +850,7 @@ The validator alone is not enough. Use all four layers:
 
 3. **The `terraform-conventions` Claude Code skill** (in `NASA-PDS/pds-agent-skills`) — primes any AI agent authoring or reviewing Terraform in these repos with this document, and requires running the validator before marking work complete.
 
-4. **PR reviewer checklist** (S12) — the validator reports which Must-Haves it cannot check statically (T1, T4, T14 semantics, A17 runtime auth, A18 least-privilege IAM, P13 SSM consumption, P19 credential separation). These become explicit human sign-off items on every PR that touches `terraform/`.
+4. **PR reviewer checklist** (S12) — the validator reports which Must-Haves it cannot check statically (T1, T4, T14 semantics, A17 runtime auth, A18 least-privilege IAM, P13 SSM consumption, P19 credential separation, P37 public exposure, P38 private-zone DNS, P39 OpenSearch VPC attachment). These become explicit human sign-off items on every PR that touches `terraform/`.
 
 ---
 
