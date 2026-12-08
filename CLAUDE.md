@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Purpose
 
-terra-wrangler is two things in one repo:
+pds-dev-handbook is two things in one repo:
 
 1. **`TERRAFORM_GUIDELINES.md`** — the org's living Must-Have/Should-Have Terraform Development Guidelines for PDS/PDC repos.
 2. **A validator** — a static checker for the mechanically-checkable subset of those guidelines, shipped two ways: a dependency-free standalone script (`scripts/validate_terraform.py`) meant to be vendored into another repo's CI, and an installable package (`pds.terra_wrangler`, console script `terra-wrangler`).
@@ -74,7 +74,7 @@ scripts/detect_secrets_baseline.sh        # check for new secrets vs baseline (r
 ### Package layout
 
 ```
-terra-wrangler/
+pds-dev-handbook/
 ├── TERRAFORM_GUIDELINES.md          # the guidelines document itself
 ├── .tfvalidate-ignore.example       # example tracked-exception file for consumers
 ├── scripts/validate_terraform.py    # standalone, vendorable copy of the validator
@@ -113,7 +113,7 @@ Required repository secrets: `ADMIN_GITHUB_TOKEN`, `TEST_PYPI_USERNAME`/`TEST_PY
 
 ## Deviations from the template
 
-- **No Sphinx docs build.** `template-repo-python` wires up a `docs` tox env and Sphinx dev dependency; terra-wrangler dropped both since the guidelines document and README are the documentation — there's no API surface worth generating reference docs for. If that changes (e.g. the package grows beyond one CLI), reintroduce `docs/source/` and the `sphinx`/`sphinx-rtd-theme` deps from the template.
+- **No Sphinx docs build.** `template-repo-python` wires up a `docs` tox env and Sphinx dev dependency; this repo dropped both since the guidelines document and README are the documentation — there's no API surface worth generating reference docs for. If that changes (e.g. the package grows beyond one CLI), reintroduce `docs/source/` and the `sphinx`/`sphinx-rtd-theme` deps from the template.
 - **No `terraform/` or `docker/` directories**, so the corresponding `dependabot.yml` ecosystem entries from the template were dropped (they'd point at directories that don't exist).
 
-`python_requires` matches the template default (`>= 3.13`) — the validator itself is pure-stdlib and would run fine on older interpreters, but this repo follows the org standard rather than carving out an exception. If terra-wrangler needs to run inside another repo's CI on an older pinned Python, use the vendored `scripts/validate_terraform.py` copy directly with whatever `python3` is on that runner rather than relying on the packaged `terra-wrangler` console script (which is installed by whatever environment invokes `pip install terra-wrangler`, not constrained by this repo's own `python_requires`).
+`python_requires` matches the template default (`>= 3.13`) — the validator itself is pure-stdlib and would run fine on older interpreters, but this repo follows the org standard rather than carving out an exception. If the validator needs to run inside another repo's CI on an older pinned Python, use the vendored `scripts/validate_terraform.py` copy directly with whatever `python3` is on that runner rather than relying on the packaged `terra-wrangler` console script (which is installed by whatever environment invokes `pip install terra-wrangler`, not constrained by this repo's own `python_requires`).
