@@ -103,7 +103,7 @@ Two standard GitHub Actions workflows drive releases via [NASA-PDS/roundup-actio
 - **`secrets-detection.yaml`** — runs `scripts/detect_secrets_baseline.sh` on push/PR to `main`
 - **`codeql-analysis.yml`** — weekly CodeQL scan
 
-Required repository secrets: `ADMIN_GITHUB_TOKEN`, `TEST_PYPI_USERNAME`/`TEST_PYPI_PASSWORD` (unstable), `PYPI_USERNAME`/`PYPI_PASSWORD` (stable), `SONAR_TOKEN`.
+Required repository secrets: `ADMIN_GITHUB_TOKEN`, `TEST_PYPI_USERNAME`/`TEST_PYPI_PASSWORD` (unstable), `PYPI_USERNAME`/`PYPI_PASSWORD` (stable).
 
 ### Code style
 
