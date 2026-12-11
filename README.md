@@ -1,4 +1,4 @@
-# terra-wrangler
+# pds-dev-handbook
 
 The org-wide source of truth for how PDS/PDC repositories write Terraform, plus a validator that enforces the checkable parts of it. Keeps the peace in `terraform/` — flags what's out of line, doesn't pretend to catch everything (see [What this does NOT do](#what-this-does-not-do)).
 
